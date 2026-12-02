@@ -21,7 +21,10 @@ public class ExportPlan
     public int Height;
 }
 
-/// <summary>Turns the timeline into one ffmpeg command: cut, speed, volume, fades, fit, text, join.</summary>
+/// <summary>
+/// Turns the whole project into one ffmpeg command: every video / picture track is laid over the one below it
+/// (position, size, turn, see-through), every sound is mixed, then the text is drawn on top.
+/// </summary>
 public static class ExportBuilder
 {
     static string N(double v)
@@ -75,107 +78,183 @@ public static class ExportBuilder
         return c.Length == 6 ? "0x" + c : "0xFFFFFF";
     }
 
+    class Source
+    {
+        public ClipItem Clip;
+        public Track Track;
+        public MediaItem Media;
+        public int Input;
+        public bool Video;
+        public bool Audio;
+    }
+
     public static ExportPlan Build(Project p, ExportOptions o, string workDir)
     {
         var plan = new ExportPlan();
-        if (p.Clips.Count == 0)
+        p.Layout();
+        plan.Duration = p.Duration;
+        if (p.ClipCount == 0 || p.Duration <= 0)
         {
             plan.Error = "The timeline is empty.";
             return plan;
         }
-
-        p.Layout();
-        plan.Duration = p.Duration;
 
         var height = o.Height > 0 ? o.Height : 720;
         var h = Even(height);
         var w = Even(height * p.AspectRatio);
         plan.Width = w;
         plan.Height = h;
+        var fps = o.Fps;
 
-        var graph = new StringBuilder();
-        var inputs = new List<string>();
-
-        for (var i = 0; i < p.Clips.Count; i++)
+        // ---- which clips are needed, and as what
+        var sources = new List<Source>();
+        var inputArgs = new List<string>();
+        var inputCount = 0;
+        for (var row = p.Tracks.Count - 1; row >= 0; row--)          // bottom track first
         {
-            var c = p.Clips[i];
-            var m = p.MediaOf(c);
-            if (m == null || !File.Exists(m.Path))
+            var tr = p.Tracks[row];
+            if (tr.Kind == "text") continue;
+            foreach (var c in tr.Clips)
             {
-                plan.Error = "A file is missing: " + (m != null ? m.Name : "unknown") + ". Put it back where it was, or remove the clip.";
-                return plan;
+                var m = p.MediaOf(c);
+                var wantsVideo = tr.Kind == "video" && !tr.Hidden;
+                var wantsAudio = m != null && m.HasAudio && !tr.Muted && !m.IsImage && c.Volume > 0.001;
+                if (!wantsVideo && !wantsAudio) continue;
+                if (m == null || !File.Exists(m.Path))
+                {
+                    plan.Error = "A file is missing: " + (m != null ? m.Name : "unknown") + ". Put it back where it was, or remove the clip.";
+                    return plan;
+                }
+                if (m.IsImage)
+                {
+                    inputArgs.AddRange(new[] { "-loop", "1", "-framerate", fps.ToString(CultureInfo.InvariantCulture), "-t", N(c.Length + 0.5), "-i", m.Path });
+                }
+                else
+                {
+                    inputArgs.AddRange(new[] { "-i", m.Path });
+                }
+                sources.Add(new Source { Clip = c, Track = tr, Media = m, Input = inputCount++, Video = wantsVideo, Audio = wantsAudio });
             }
-            inputs.Add(m.Path);
-            var len = c.Length;
-            var speed = c.Speed > 0 ? c.Speed : 1.0;
-
-            // picture: cut, change speed, fit into the frame, same frame rate and format for every clip
-            graph.Append("[" + i + ":v:0]trim=start=" + N(c.In) + ":end=" + N(c.Out));
-            graph.Append(",setpts=(PTS-STARTPTS)/" + N(speed));
-            graph.Append(",fps=" + o.Fps);
-            if (c.Fill)
-                graph.Append(",scale=" + w + ":" + h + ":force_original_aspect_ratio=increase,crop=" + w + ":" + h);
-            else
-                graph.Append(",scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2:black");
-            graph.Append(",setsar=1,format=yuv420p");
-            if (c.FadeIn > 0.01) graph.Append(",fade=t=in:st=0:d=" + N(c.FadeIn));
-            if (c.FadeOut > 0.01) graph.Append(",fade=t=out:st=" + N(Math.Max(0, len - c.FadeOut)) + ":d=" + N(c.FadeOut));
-            graph.Append("[v" + i + "];");
-
-            // sound: same cut and speed, volume, fades. Clips without sound get silence so everything stays in step.
-            var audio = new List<string>();
-            if (m.HasAudio)
-            {
-                audio.Add("[" + i + ":a:0]atrim=start=" + N(c.In) + ":end=" + N(c.Out));
-                audio.Add("asetpts=PTS-STARTPTS");
-                var tempo = Atempo(speed);
-                if (tempo != "") audio.Add(tempo);
-                if (Math.Abs(c.Volume - 1.0) > 0.001) audio.Add(Volume(c.Volume));
-            }
-            else
-            {
-                audio.Add("anullsrc=r=48000:cl=stereo:d=" + N(len));
-            }
-            if (c.FadeIn > 0.01) audio.Add("afade=t=in:st=0:d=" + N(c.FadeIn));
-            if (c.FadeOut > 0.01) audio.Add("afade=t=out:st=" + N(Math.Max(0, len - c.FadeOut)) + ":d=" + N(c.FadeOut));
-            audio.Add("aresample=48000");
-            audio.Add("aformat=sample_fmts=fltp:channel_layouts=stereo");
-            graph.Append(string.Join(",", audio));
-            graph.Append("[a" + i + "];");
         }
 
-        for (var i = 0; i < p.Clips.Count; i++) graph.Append("[v" + i + "][a" + i + "]");
-        graph.Append("concat=n=" + p.Clips.Count + ":v=1:a=1[vc][aout];");
+        var graph = new StringBuilder();
 
-        // text on top of the joined picture
+        // ---- picture: a black canvas, then every layer laid on top, lowest track first
+        graph.Append("color=c=black:s=" + w + "x" + h + ":r=" + fps + ":d=" + N(p.Duration) + "[base];");
+        var current = "base";
+        var layer = 0;
+        foreach (var s in sources.Where(x => x.Video))
+        {
+            var c = s.Clip;
+            var speed = c.Speed > 0 ? c.Speed : 1.0;
+            var chain = new List<string>();
+            if (s.Media.IsImage)
+            {
+                chain.Add("setpts=PTS-STARTPTS");
+            }
+            else
+            {
+                chain.Add("trim=start=" + N(c.In) + ":end=" + N(c.Out));
+                chain.Add("setpts=(PTS-STARTPTS)/" + N(speed));
+            }
+            chain.Add("fps=" + fps);
+            if (c.Fill)
+            {
+                chain.Add("scale=" + w + ":" + h + ":force_original_aspect_ratio=increase");
+                chain.Add("crop=" + w + ":" + h);
+            }
+            else
+            {
+                chain.Add("scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease");
+            }
+            chain.Add("format=rgba");
+            if (Math.Abs(c.Scale - 1.0) > 0.001)
+                chain.Add("scale=iw*" + N(c.Scale) + ":ih*" + N(c.Scale));
+            if (c.FlipH) chain.Add("hflip");
+            if (Math.Abs(c.Rotation) > 0.01)
+            {
+                var angle = N(c.Rotation) + "*PI/180";
+                chain.Add("rotate=" + angle + ":ow=rotw(" + angle + "):oh=roth(" + angle + "):c=none");
+            }
+            if (c.Opacity < 0.999) chain.Add("colorchannelmixer=aa=" + N(c.Opacity));
+            if (c.FadeIn > 0.01) chain.Add("fade=t=in:st=0:d=" + N(c.FadeIn) + ":alpha=1");
+            if (c.FadeOut > 0.01) chain.Add("fade=t=out:st=" + N(Math.Max(0, c.Length - c.FadeOut)) + ":d=" + N(c.FadeOut) + ":alpha=1");
+            chain.Add("setpts=PTS+" + N(c.Start) + "/TB");
+
+            graph.Append("[" + s.Input + ":v:0]" + string.Join(",", chain) + "[L" + layer + "];");
+
+            var next = "o" + layer;
+            graph.Append("[" + current + "][L" + layer + "]overlay=x=(W-w)/2+" + N(c.X * w) + ":y=(H-h)/2+" + N(c.Y * h) +
+                         ":enable='between(t," + N(c.Start) + "," + N(c.End) + ")':eof_action=pass:format=auto[" + next + "];");
+            current = next;
+            layer++;
+        }
+        graph.Append("[" + current + "]format=yuv420p[vc];");
+
+        // ---- sound: every clip is cut, sped up, turned up or down, faded and delayed to where it starts, then mixed
+        var audioLabels = new List<string>();
+        foreach (var s in sources.Where(x => x.Audio))
+        {
+            var c = s.Clip;
+            var speed = c.Speed > 0 ? c.Speed : 1.0;
+            var parts = new List<string>
+            {
+                "[" + s.Input + ":a:0]atrim=start=" + N(c.In) + ":end=" + N(c.Out),
+                "asetpts=PTS-STARTPTS",
+            };
+            var tempo = Atempo(speed);
+            if (tempo != "") parts.Add(tempo);
+            if (Math.Abs(c.Volume - 1.0) > 0.001) parts.Add(Volume(c.Volume));
+            if (c.FadeIn > 0.01) parts.Add("afade=t=in:st=0:d=" + N(c.FadeIn));
+            if (c.FadeOut > 0.01) parts.Add("afade=t=out:st=" + N(Math.Max(0, c.Length - c.FadeOut)) + ":d=" + N(c.FadeOut));
+            var ms = (int)Math.Round(c.Start * 1000);
+            if (ms > 0) parts.Add("adelay=" + ms + ":all=1");
+            parts.Add("aresample=48000");
+            parts.Add("aformat=sample_fmts=fltp:channel_layouts=stereo");
+            var label = "A" + audioLabels.Count;
+            graph.Append(string.Join(",", parts) + "[" + label + "];");
+            audioLabels.Add(label);
+        }
+        if (audioLabels.Count == 0)
+            graph.Append("anullsrc=r=48000:cl=stereo:d=" + N(p.Duration) + "[aout];");
+        else if (audioLabels.Count == 1)
+            graph.Append("[" + audioLabels[0] + "]anull[aout];");
+        else
+            graph.Append(string.Join("", audioLabels.Select(l => "[" + l + "]")) +
+                         "amix=inputs=" + audioLabels.Count + ":duration=longest:normalize=0[aout];");
+
+        // ---- text on top of everything
         var drawtexts = new List<string>();
         var font = FindFont();
         var textIndex = 0;
-        foreach (var t in p.Texts)
+        foreach (var tr in p.Tracks.Where(t => t.Kind == "text"))
         {
-            if (string.IsNullOrWhiteSpace(t.Text) || t.Start >= p.Duration) continue;
-            if (font == null)
+            foreach (var t in tr.Texts)
             {
-                plan.Error = "No font was found on this PC, so text can't be added to the video.";
-                return plan;
+                if (string.IsNullOrWhiteSpace(t.Text) || t.Start >= p.Duration) continue;
+                if (font == null)
+                {
+                    plan.Error = "No font was found on this PC, so text can't be added to the video.";
+                    return plan;
+                }
+                var file = Path.Combine(workDir, "text" + (textIndex++) + ".txt");
+                File.WriteAllText(file, t.Text, new UTF8Encoding(false));
+                var size = Math.Max(8, (int)Math.Round(h * t.Size / 100.0));
+                string y;
+                switch (t.Position)
+                {
+                    case "top": y = "h*0.08"; break;
+                    case "center": y = "(h-text_h)/2"; break;
+                    default: y = "h-text_h-h*0.08"; break;
+                }
+                var look = t.Box
+                    ? "box=1:boxcolor=black@0.55:boxborderw=" + Math.Max(4, size / 4)
+                    : "borderw=" + Math.Max(2, size / 16) + ":bordercolor=black@0.85";
+                drawtexts.Add("drawtext=fontfile='" + FfPath(font) + "':textfile='" + FfPath(file) + "':expansion=none" +
+                              ":fontsize=" + size + ":fontcolor=" + Hex(t.Color) + ":" + look +
+                              ":x=(w-text_w)/2:y=" + y +
+                              ":enable='between(t," + N(t.Start) + "," + N(Math.Min(t.End, p.Duration)) + ")'");
             }
-            var file = Path.Combine(workDir, "text" + (textIndex++) + ".txt");
-            File.WriteAllText(file, t.Text, new UTF8Encoding(false));
-            var size = Math.Max(8, (int)Math.Round(h * t.Size / 100.0));
-            string y;
-            switch (t.Position)
-            {
-                case "top": y = "h*0.08"; break;
-                case "center": y = "(h-text_h)/2"; break;
-                default: y = "h-text_h-h*0.08"; break;
-            }
-            var look = t.Box
-                ? "box=1:boxcolor=black@0.55:boxborderw=" + Math.Max(4, size / 4)
-                : "borderw=" + Math.Max(2, size / 16) + ":bordercolor=black@0.85";
-            drawtexts.Add("drawtext=fontfile='" + FfPath(font) + "':textfile='" + FfPath(file) + "':expansion=none" +
-                          ":fontsize=" + size + ":fontcolor=" + Hex(t.Color) + ":" + look +
-                          ":x=(w-text_w)/2:y=" + y +
-                          ":enable='between(t," + N(t.Start) + "," + N(Math.Min(t.End, p.Duration)) + ")'");
         }
         graph.Append("[vc]" + (drawtexts.Count > 0 ? string.Join(",", drawtexts) : "null") + "[vout]");
 
@@ -183,7 +262,7 @@ public static class ExportBuilder
         File.WriteAllText(graphFile, graph.ToString(), new UTF8Encoding(false));
 
         var a = new List<string> { "-y", "-hide_banner", "-nostats", "-progress", "pipe:1" };
-        foreach (var path in inputs) { a.Add("-i"); a.Add(path); }
+        a.AddRange(inputArgs);
         a.AddRange(new[] { "-filter_complex_script", graphFile, "-map", "[vout]", "-map", "[aout]" });
 
         if (o.TargetMb > 0 && plan.Duration > 0)
@@ -210,7 +289,11 @@ public static class ExportBuilder
             a.AddRange(new[] { "-c:v", "libx264", "-preset", preset, "-crf", crf });
             a.AddRange(new[] { "-c:a", "aac", "-b:a", "192k" });
         }
-        a.AddRange(new[] { "-pix_fmt", "yuv420p", "-r", o.Fps.ToString(CultureInfo.InvariantCulture), "-movflags", "+faststart", o.Output });
+        a.AddRange(new[]
+        {
+            "-pix_fmt", "yuv420p", "-r", fps.ToString(CultureInfo.InvariantCulture),
+            "-t", N(plan.Duration), "-movflags", "+faststart", o.Output,
+        });
         plan.Args = a;
         return plan;
     }

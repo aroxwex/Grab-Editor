@@ -11,7 +11,7 @@ namespace GrabEditor;
 
 public partial class MainWindow : Window
 {
-    Project _project = new Project();
+    Project _project = Project.CreateEmpty();
     string _projectPath = "";
     bool _dirty;
     bool _ready;
@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         Loaded += OnLoaded;
 
         Timeline.ThumbProvider = GetThumb;
+        Timeline.WaveProvider = GetWave;
         Timeline.Magnet = EditorSettings.Current.Snap;
         SnapSwitch.IsChecked = Timeline.Magnet;
         Timeline.TimeRequested += t => { Pause(); SetTime(t, true); };
@@ -40,7 +41,8 @@ public partial class MainWindow : Window
         Timeline.EditStarting += () => PushUndo();
         Timeline.Edited += OnTimelineEdited;
         Timeline.EditFinished += OnTimelineEditFinished;
-        Timeline.MediaDropped += (id, index) => AddMediaToTimeline(id, index);
+        Timeline.MediaDropped += OnMediaDropped;
+        Timeline.TrackAction += OnTrackAction;
         Timeline.Project = _project;
         Timeline.Pps = Math.Exp(ZoomSlider.Value);
 
@@ -116,7 +118,7 @@ public partial class MainWindow : Window
         if (!_ready) return;
         BtnUndo.IsEnabled = _undo.CanUndo;
         BtnRedo.IsEnabled = _undo.CanRedo;
-        var hasClips = _project.Clips.Count > 0;
+        var hasClips = _project.ClipCount > 0;
         BtnExport.IsEnabled = hasClips;
         BtnSplit.IsEnabled = hasClips;
         BtnAddText.IsEnabled = hasClips;
@@ -132,10 +134,10 @@ public partial class MainWindow : Window
         if (!_ready) return;
         _project.Layout();
         Timeline.Refresh();
-        var hasClips = _project.Clips.Count > 0;
-        WelcomePanel.Visibility = hasClips ? Visibility.Collapsed : Visibility.Visible;
-        PreviewFrame.Visibility = hasClips ? Visibility.Visible : Visibility.Collapsed;
-        AspectBar.Visibility = hasClips ? Visibility.Visible : Visibility.Collapsed;
+        var has = _project.HasContent;
+        WelcomePanel.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+        PreviewFrame.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        AspectBar.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         SyncAspectButtons();
         FitPreviewFrame();
         UpdateInfoTexts();
@@ -148,10 +150,11 @@ public partial class MainWindow : Window
 
     void UpdateInfoTexts()
     {
-        var n = _project.Clips.Count;
-        TimelineInfo.Text = n == 0 ? "" : n + (n == 1 ? " clip" : " clips") + "  ·  " + Fmt.TimeTenths(_project.Duration);
+        var n = _project.ClipCount;
+        var layers = _project.Tracks.Count(t => t.Kind == "video");
+        TimelineInfo.Text = !_project.HasContent ? "" : n + (n == 1 ? " clip" : " clips") + "  ·  " + Fmt.TimeTenths(_project.Duration);
         ProjectInfo.Text = _project.Name + "\n" + _project.Aspect + "  ·  " + n + (n == 1 ? " clip" : " clips") +
-                           "  ·  " + Fmt.TimeTenths(_project.Duration) + "\n" + _project.Media.Count + " in the library";
+                           "  ·  " + Fmt.TimeTenths(_project.Duration) + "\n" + layers + " video tracks  ·  " + _project.Media.Count + " in the library";
     }
 
     void SyncAspectButtons()
@@ -167,14 +170,14 @@ public partial class MainWindow : Window
         _selText = Timeline.SelectedText;
         UpdateInspector();
         UpdateButtons();
+        UpdateSelectionOverlay();
     }
 
     void OnTimelineEdited()
     {
         // called live while a drag changes the timeline
         UpdateInfoTexts();
-        if (_selClip != null) UpdateInspector();
-        if (_selText != null) UpdateInspector();
+        if (_selClip != null || _selText != null) UpdateInspector();
         RebuildTextOverlays();
         MarkDirty();
         if (_time > _project.Duration) { _time = _project.Duration; Timeline.Time = _time; UpdateTimeText(); }
@@ -183,7 +186,7 @@ public partial class MainWindow : Window
     void OnTimelineEditFinished()
     {
         UpdateButtons();
-        SeekPlayer(_time);
+        SyncLayers(_time, true);
     }
 
     // ------------------------------------------------------------------ undo / redo
@@ -212,18 +215,17 @@ public partial class MainWindow : Window
         Pause();
         var restored = Project.FromJson(json);
         restored.Media = _project.Media;                // the library isn't part of undo
+        ReleaseAllLayers();
         _project = restored;
         Timeline.Project = _project;
         _selClip = null;
         _selText = null;
-        _curClip = null;
-        _curSource = "";
         _time = Math.Min(_time, _project.Duration);
         Timeline.Time = _time;
         MarkDirty();
         RefreshAll();
         RebuildTextOverlays();
-        SeekPlayer(_time);
+        SyncLayers(_time, true);
     }
 
     // ------------------------------------------------------------------ shortcuts
@@ -282,7 +284,7 @@ public partial class MainWindow : Window
             case Key.S:
             case Key.B: SplitAtPlayhead(); break;
             case Key.Delete:
-            case Key.Back: DeleteSelection(); break;
+            case Key.Back: DeleteSelection(shift); break;
             case Key.T: AddTextAtPlayhead(); break;
             case Key.Left: Step(shift ? -1.0 : -1.0 / 30.0); break;
             case Key.Right: Step(shift ? 1.0 : 1.0 / 30.0); break;
@@ -311,8 +313,10 @@ public partial class MainWindow : Window
     void ClearCache_Click(object sender, RoutedEventArgs e)
     {
         var size = MediaService.CacheBytes();
+        ReleaseAllLayers();
         MediaService.ClearCache();
         _thumbs.Clear();
+        _waves.Clear();
         Timeline.Refresh();
         BuildMediaTiles();
         Toast("Cleared " + Fmt.Size(size) + ". Preview copies are made again when needed.");
@@ -334,14 +338,14 @@ public partial class MainWindow : Window
         if (!ConfirmDiscard()) { e.Cancel = true; return; }
 
         try { _dlCts?.Cancel(); } catch { }
-        try { Player.Close(); } catch { }
+        try { ReleaseAllLayers(); } catch { }
         try { if (File.Exists(AutosavePath)) File.Delete(AutosavePath); } catch { }
     }
 
     /// <summary>Saves a copy now and then so a crash or power cut doesn't lose the work.</summary>
     void Autosave()
     {
-        if (!_dirty || _project.Clips.Count == 0) return;
+        if (!_dirty || !_project.HasContent) return;
         try
         {
             File.WriteAllText(AutosavePath, _project.ToJson());
@@ -356,7 +360,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (!File.Exists(AutosavePath) || _project.Clips.Count > 0) return;
+            if (!File.Exists(AutosavePath) || _project.HasContent) return;
             var json = File.ReadAllText(AutosavePath);
             var r = MessageBox.Show(this, "Grab Editor didn't close properly last time.\n\nDo you want to get your unsaved project back?",
                 "Grab Editor", MessageBoxButton.YesNo, MessageBoxImage.Question);

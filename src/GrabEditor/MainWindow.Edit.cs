@@ -3,12 +3,13 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using GrabEditor.Controls;
 using GrabEditor.Models;
 using GrabEditor.Services;
 
 namespace GrabEditor;
 
-// Editing: split, delete, duplicate, text, the inspector on the right and timeline zoom.
+// Editing: split, delete, text, tracks, the inspector on the right and the timeline view.
 public partial class MainWindow
 {
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -18,10 +19,11 @@ public partial class MainWindow
     static string FormatSpeed(double v) => v.ToString("0.##", Inv) + "×";
     static string FormatPercent(double v) => ((int)Math.Round(v * 100)).ToString(Inv) + "%";
     static string FormatSeconds(double v) => v.ToString("0.0", Inv) + " s";
+    static string FormatDegrees(double v) => ((int)Math.Round(v)).ToString(Inv) + "°";
 
     static bool TryNumber(string text, out double value)
     {
-        var s = (text ?? "").Replace(",", ".").Replace("×", "").Replace("x", "").Replace("%", "").Replace("s", "").Trim();
+        var s = (text ?? "").Replace(",", ".").Replace("×", "").Replace("x", "").Replace("%", "").Replace("°", "").Replace("s", "").Trim();
         return double.TryParse(s, NumberStyles.Float, Inv, out value);
     }
 
@@ -33,7 +35,7 @@ public partial class MainWindow
         Timeline.Time = _time;
         MarkDirty();
         RefreshAll();
-        SeekPlayer(_time);
+        SyncLayers(_time, true);
     }
 
     /// <summary>Called after a value of the selected clip changed.</summary>
@@ -46,67 +48,132 @@ public partial class MainWindow
         MarkDirty();
         if (_time > _project.Duration) { _time = _project.Duration; Timeline.Time = _time; }
         UpdateTimeText();
-        if (_selClip != null && _curClip == _selClip)
+        SyncLayers(_time, false);
+    }
+
+    bool Inside(ClipItem c) => _time > c.Start + 0.05 && _time < c.End - 0.05;
+
+    ClipItem FirstClipUnderPlayhead()
+    {
+        foreach (var tr in _project.Tracks)
         {
-            Player.SpeedRatio = _selClip.Speed;
-            Player.Volume = Math.Min(1.0, _selClip.Volume);
-            Player.Stretch = _selClip.Fill ? System.Windows.Media.Stretch.UniformToFill : System.Windows.Media.Stretch.Uniform;
+            if (tr.Kind == "text" || tr.Locked) continue;
+            foreach (var c in tr.Clips) if (Inside(c)) return c;
         }
+        return null;
+    }
+
+    /// <summary>Puts a clip on the first track of that kind where it fits, or on a new track.</summary>
+    void PlaceClip(ClipItem clip, string kind, double start)
+    {
+        var length = clip.Length;
+        foreach (var tr in _project.Tracks)
+        {
+            if (tr.Kind != kind || tr.Locked) continue;
+            if (_project.IsFree(tr, clip, start, length))
+            {
+                clip.Start = start;
+                tr.Clips.Add(clip);
+                return;
+            }
+        }
+        var created = new Track { Kind = kind };
+        if (kind == "audio") _project.Tracks.Add(created);
+        else
+        {
+            var top = _project.FirstRow("video");
+            _project.Tracks.Insert(top < 0 ? 0 : top, created);
+        }
+        clip.Start = start;
+        created.Clips.Add(clip);
     }
 
     // ------------------------------------------------------------------ split / delete / duplicate
 
     void Split_Click(object sender, RoutedEventArgs e) => SplitAtPlayhead();
-    void Delete_Click(object sender, RoutedEventArgs e) => DeleteSelection();
+    void Delete_Click(object sender, RoutedEventArgs e) => DeleteSelection(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
     void DupClip_Click(object sender, RoutedEventArgs e) => DuplicateSelected();
     void AddText_Click(object sender, RoutedEventArgs e) => AddTextAtPlayhead();
 
-    ClipItem ClipUnderPlayhead()
-    {
-        bool Inside(ClipItem c) => _time > c.Start + 0.05 && _time < c.End - 0.05;
-        if (_selClip != null && Inside(_selClip)) return _selClip;
-        return _project.Clips.FirstOrDefault(Inside);
-    }
-
     void SplitAtPlayhead()
     {
-        if (_project.Clips.Count == 0) return;
-        var clip = ClipUnderPlayhead();
-        if (clip == null)
+        if (_project.ClipCount == 0) return;
+
+        // the selected clip if the playhead is on it, otherwise every clip under the playhead
+        var targets = new List<ClipItem>();
+        var selectedTrack = _selClip != null ? _project.TrackOf(_selClip) : null;
+        if (selectedTrack != null && !selectedTrack.Locked && Inside(_selClip)) targets.Add(_selClip);
+        if (targets.Count == 0)
+        {
+            foreach (var tr in _project.Tracks)
+            {
+                if (tr.Kind == "text" || tr.Locked) continue;
+                foreach (var c in tr.Clips) if (Inside(c)) targets.Add(c);
+            }
+        }
+        if (targets.Count == 0)
         {
             Toast("Move the playhead onto a clip to split it");
             return;
         }
+
         PushUndo();
-        var cut = clip.In + (_time - clip.Start) * clip.Speed;
-        var second = clip.Copy();
-        second.In = cut;
-        second.FadeIn = 0;
-        clip.Out = cut;
-        clip.FadeOut = 0;
-        _project.Clips.Insert(_project.Clips.IndexOf(clip) + 1, second);
+        ClipItem last = null;
+        foreach (var c in targets)
+        {
+            var tr = _project.TrackOf(c);
+            var media = _project.MediaOf(c);
+            var second = c.Copy();
+            second.Start = _time;
+            if (media != null && media.IsImage)
+            {
+                second.In = 0;
+                second.Out = (c.End - _time) * c.Speed;
+                c.Out = (_time - c.Start) * c.Speed;
+            }
+            else
+            {
+                var cut = c.In + (_time - c.Start) * c.Speed;
+                second.In = cut;
+                c.Out = cut;
+            }
+            second.FadeIn = 0;
+            c.FadeOut = 0;
+            tr.Clips.Add(second);
+            last = second;
+        }
         AfterStructureEdit();
-        Timeline.Select(second, null);
-        Toast("Split");
+        Timeline.Select(last, null);
+        Toast(targets.Count == 1 ? "Split" : "Split " + targets.Count + " clips");
     }
 
-    void DeleteSelection()
+    void DeleteSelection(bool closeGap)
     {
         if (_selText != null)
         {
+            var tr = _project.TrackOf(_selText);
+            if (tr != null && tr.Locked) { Toast("That track is locked"); return; }
             PushUndo();
-            _project.Texts.Remove(_selText);
+            tr?.Texts.Remove(_selText);
             Timeline.Select(null, null);
             AfterStructureEdit();
             Toast("Text deleted");
         }
         else if (_selClip != null)
         {
+            var tr = _project.TrackOf(_selClip);
+            if (tr != null && tr.Locked) { Toast("That track is locked"); return; }
             PushUndo();
-            _project.Clips.Remove(_selClip);
+            var gone = _selClip;
+            tr?.Clips.Remove(gone);
+            if (closeGap && tr != null)
+            {
+                foreach (var other in tr.Clips)
+                    if (other.Start >= gone.End - 1e-6) other.Start = Math.Max(0, other.Start - gone.Length);
+            }
             Timeline.Select(null, null);
             AfterStructureEdit();
-            Toast("Clip deleted");
+            Toast(closeGap ? "Deleted, gap closed" : "Clip deleted");
         }
         else
         {
@@ -121,9 +188,12 @@ public partial class MainWindow
             Toast("Click a clip first");
             return;
         }
+        var tr = _project.TrackOf(_selClip);
+        if (tr == null || tr.Locked) return;
         PushUndo();
         var copy = _selClip.Copy();
-        _project.Clips.Insert(_project.Clips.IndexOf(_selClip) + 1, copy);
+        copy.Start = _project.FreeStart(tr, copy, _selClip.End, copy.Length);
+        tr.Clips.Add(copy);
         AfterStructureEdit();
         Timeline.Select(copy, null);
         Toast("Duplicated");
@@ -131,32 +201,54 @@ public partial class MainWindow
 
     void TrimToPlayhead(bool start)
     {
-        var clip = ClipUnderPlayhead();
-        if (clip == null)
+        var c = _selClip != null && Inside(_selClip) ? _selClip : FirstClipUnderPlayhead();
+        if (c == null)
         {
             Toast("Move the playhead onto a clip first");
             return;
         }
         PushUndo();
-        var cut = clip.In + (_time - clip.Start) * clip.Speed;
+        var media = _project.MediaOf(c);
+        var image = media != null && media.IsImage;
         if (start)
         {
-            clip.In = cut;
-            _project.Layout();
-            _time = clip.Start;
+            var d = _time - c.Start;
+            c.Start = _time;
+            if (image) c.Out -= d * c.Speed; else c.In += d * c.Speed;
         }
         else
         {
-            clip.Out = cut;
-            _project.Layout();
+            c.Out = c.In + (_time - c.Start) * c.Speed;
         }
-        Timeline.Select(clip, null);
+        Timeline.Select(c, null);
         AfterStructureEdit();
+    }
+
+    void Detach_Click(object sender, RoutedEventArgs e)
+    {
+        var c = _selClip;
+        if (c == null) return;
+        var media = _project.MediaOf(c);
+        var tr = _project.TrackOf(c);
+        if (media == null || !media.HasAudio || tr == null || tr.Kind != "video")
+        {
+            Toast("This clip has no sound to detach");
+            return;
+        }
+        PushUndo();
+        var sound = c.Copy();
+        sound.Fill = false; sound.Scale = 1; sound.X = 0; sound.Y = 0; sound.Rotation = 0; sound.Opacity = 1; sound.FlipH = false;
+        c.Volume = 0;
+        PlaceClip(sound, "audio", c.Start);
+        _ = EnsureWaveAsync(media);
+        AfterStructureEdit();
+        Timeline.Select(sound, null);
+        Toast("The sound is now its own clip");
     }
 
     void AddTextAtPlayhead()
     {
-        if (_project.Clips.Count == 0)
+        if (_project.Duration <= 0)
         {
             Toast("Add a clip first, then put text on it");
             return;
@@ -169,7 +261,20 @@ public partial class MainWindow
             Start = start,
             Duration = Math.Max(0.5, Math.Min(3, _project.Duration - start)),
         };
-        _project.Texts.Add(item);
+
+        Track target = null;
+        foreach (var tr in _project.Tracks)
+        {
+            if (tr.Kind != "text" || tr.Locked) continue;
+            if (_project.IsFree(tr, item, item.Start, item.Duration)) { target = tr; break; }
+        }
+        if (target == null)
+        {
+            target = new Track { Kind = "text" };
+            _project.Tracks.Insert(0, target);
+        }
+        target.Texts.Add(item);
+
         Timeline.Select(null, item);
         AfterStructureEdit();
         Dispatcher.BeginInvoke(new Action(() =>
@@ -177,6 +282,80 @@ public partial class MainWindow
             TextEdit.Focus();
             TextEdit.SelectAll();
         }), DispatcherPriority.Input);
+    }
+
+    // ------------------------------------------------------------------ tracks
+
+    void AddTrack_Click(object sender, RoutedEventArgs e)
+    {
+        TrackPopup.IsOpen = !TrackPopup.IsOpen;
+    }
+
+    void AddVideoTrack_Click(object sender, RoutedEventArgs e) => AddTrack("video");
+    void AddAudioTrack_Click(object sender, RoutedEventArgs e) => AddTrack("audio");
+    void AddTextTrack_Click(object sender, RoutedEventArgs e) => AddTrack("text");
+
+    void AddTrack(string kind)
+    {
+        TrackPopup.IsOpen = false;
+        PushUndo();
+        var track = new Track { Kind = kind };
+        if (kind == "video")
+        {
+            var top = _project.FirstRow("video");
+            _project.Tracks.Insert(top < 0 ? 0 : top, track);          // a new layer above the others
+        }
+        else if (kind == "text")
+        {
+            _project.Tracks.Insert(0, track);
+        }
+        else
+        {
+            _project.Tracks.Add(track);
+        }
+        AfterStructureEdit();
+        Toast(kind == "video" ? "New video track on top" : kind == "audio" ? "New sound track" : "New text track");
+    }
+
+    void RemoveEmptyTracks_Click(object sender, RoutedEventArgs e)
+    {
+        TrackPopup.IsOpen = false;
+        var removable = _project.Tracks.Where(t => t.IsEmpty && _project.Tracks.Count(x => x.Kind == t.Kind) > 1).ToList();
+        // never remove the last track of a kind
+        foreach (var t in removable.ToList())
+            if (_project.Tracks.Count(x => x.Kind == t.Kind && !removable.Contains(x)) == 0) removable.Remove(t);
+        if (removable.Count == 0)
+        {
+            Toast("There are no empty tracks to remove");
+            return;
+        }
+        PushUndo();
+        foreach (var t in removable) _project.Tracks.Remove(t);
+        AfterStructureEdit();
+        Toast("Removed " + removable.Count + (removable.Count == 1 ? " empty track" : " empty tracks"));
+    }
+
+    void OnTrackAction(int row, string action)
+    {
+        if (row < 0 || row >= _project.Tracks.Count) return;
+        var tr = _project.Tracks[row];
+        PushUndo();
+        switch (action)
+        {
+            case "hide": tr.Hidden = !tr.Hidden; break;
+            case "mute": tr.Muted = !tr.Muted; break;
+            case "lock":
+                tr.Locked = !tr.Locked;
+                if (tr.Locked)
+                {
+                    if (_selClip != null && tr.Clips.Contains(_selClip)) Timeline.Select(null, null);
+                    if (_selText != null && tr.Texts.Contains(_selText)) Timeline.Select(null, null);
+                }
+                break;
+        }
+        MarkDirty();
+        Timeline.Refresh();
+        SyncLayers(_time, true);
     }
 
     // ------------------------------------------------------------------ project settings
@@ -190,7 +369,7 @@ public partial class MainWindow
         MarkDirty();
         FitPreviewFrame();
         UpdateInfoTexts();
-        Toast("Frame shape " + aspect + ". Clips are fitted with bars; choose Fill on a clip to crop instead.");
+        Toast("Frame shape " + aspect + ". Use Fill or the size setting on a clip to adapt it.");
     }
 
     // ------------------------------------------------------------------ the inspector
@@ -198,8 +377,7 @@ public partial class MainWindow
     void UpdateClipInfoLine()
     {
         if (_selClip == null) return;
-        ClipInfo.Text = Fmt.TimeTenths(_selClip.Length) + " on the timeline   ·   source " +
-                        Fmt.TimeTenths(_selClip.In) + " – " + Fmt.TimeTenths(_selClip.Out);
+        ClipInfo.Text = Fmt.TimeTenths(_selClip.Length) + " long   ·   starts at " + Fmt.TimeTenths(_selClip.Start);
     }
 
     void UpdateInspector()
@@ -214,19 +392,42 @@ public partial class MainWindow
 
             if (_selClip != null)
             {
-                var media = _project.MediaOf(_selClip);
+                var c = _selClip;
+                var media = _project.MediaOf(c);
+                var track = _project.TrackOf(c);
+                var image = media != null && media.IsImage;
+                var onSound = track != null && track.Kind == "audio";
+
+                ClipKindLabel.Text = onSound ? "SOUND" : image ? "PICTURE" : "VIDEO CLIP";
                 ClipTitle.Text = media != null ? media.Name : "Clip";
+                SpeedSection.Visibility = image ? Visibility.Collapsed : Visibility.Visible;
+                VolumeSection.Visibility = image ? Visibility.Collapsed : Visibility.Visible;
+                TransformSection.Visibility = onSound ? Visibility.Collapsed : Visibility.Visible;
+                BtnDetach.Visibility = !onSound && media != null && media.HasAudio ? Visibility.Visible : Visibility.Collapsed;
                 UpdateClipInfoLine();
-                SpeedSlider.Value = _selClip.Speed;
-                SpeedBox.Text = FormatSpeed(_selClip.Speed);
-                VolSlider.Value = Math.Round(_selClip.Volume * 100);
-                VolBox.Text = FormatPercent(_selClip.Volume);
-                FadeInSlider.Value = _selClip.FadeIn;
-                FadeInBox.Text = FormatSeconds(_selClip.FadeIn);
-                FadeOutSlider.Value = _selClip.FadeOut;
-                FadeOutBox.Text = FormatSeconds(_selClip.FadeOut);
-                RbFit.IsChecked = !_selClip.Fill;
-                RbFill.IsChecked = _selClip.Fill;
+
+                SpeedSlider.Value = c.Speed;
+                SpeedBox.Text = FormatSpeed(c.Speed);
+                VolSlider.Value = Math.Round(c.Volume * 100);
+                VolBox.Text = FormatPercent(c.Volume);
+                FadeInSlider.Value = c.FadeIn;
+                FadeInBox.Text = FormatSeconds(c.FadeIn);
+                FadeOutSlider.Value = c.FadeOut;
+                FadeOutBox.Text = FormatSeconds(c.FadeOut);
+
+                RbFit.IsChecked = !c.Fill;
+                RbFill.IsChecked = c.Fill;
+                ScaleSlider.Value = Math.Round(c.Scale * 100);
+                ScaleBox.Text = FormatPercent(c.Scale);
+                PosXSlider.Value = Math.Round(c.X * 100);
+                PosXBox.Text = FormatPercent(c.X);
+                PosYSlider.Value = Math.Round(c.Y * 100);
+                PosYBox.Text = FormatPercent(c.Y);
+                RotSlider.Value = Math.Round(c.Rotation);
+                RotBox.Text = FormatDegrees(c.Rotation);
+                OpacitySlider.Value = Math.Round(c.Opacity * 100);
+                OpacityBox.Text = FormatPercent(c.Opacity);
+                FlipSwitch.IsChecked = c.FlipH;
             }
 
             if (_selText != null)
@@ -248,6 +449,7 @@ public partial class MainWindow
         {
             _sync = false;
         }
+        UpdateSelectionOverlay();
     }
 
     // one undo step per gesture: the snapshot is taken when the mouse goes down on a slider / the box gets focus
@@ -261,13 +463,20 @@ public partial class MainWindow
         e.Handled = true;
     }
 
-    // ---- clip values
+    // ---- values of the selected clip
+
+    void SetBoxText(TextBox box, string text)
+    {
+        _sync = true;
+        box.Text = text;
+        _sync = false;
+    }
 
     void SpeedSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_sync || _selClip == null) return;
         _selClip.Speed = Math.Round(e.NewValue, 2);
-        _sync = true; SpeedBox.Text = FormatSpeed(_selClip.Speed); _sync = false;
+        SetBoxText(SpeedBox, FormatSpeed(_selClip.Speed));
         AfterClipEdit();
     }
 
@@ -287,7 +496,7 @@ public partial class MainWindow
     {
         if (_sync || _selClip == null) return;
         _selClip.Volume = Math.Round(e.NewValue) / 100.0;
-        _sync = true; VolBox.Text = FormatPercent(_selClip.Volume); _sync = false;
+        SetBoxText(VolBox, FormatPercent(_selClip.Volume));
         AfterClipEdit();
     }
 
@@ -307,7 +516,7 @@ public partial class MainWindow
     {
         if (_sync || _selClip == null) return;
         _selClip.FadeIn = Math.Min(Math.Round(e.NewValue, 1), Math.Max(0, _selClip.Length - _selClip.FadeOut));
-        _sync = true; FadeInBox.Text = FormatSeconds(_selClip.FadeIn); _sync = false;
+        SetBoxText(FadeInBox, FormatSeconds(_selClip.FadeIn));
         AfterClipEdit();
     }
 
@@ -327,7 +536,7 @@ public partial class MainWindow
     {
         if (_sync || _selClip == null) return;
         _selClip.FadeOut = Math.Min(Math.Round(e.NewValue, 1), Math.Max(0, _selClip.Length - _selClip.FadeIn));
-        _sync = true; FadeOutBox.Text = FormatSeconds(_selClip.FadeOut); _sync = false;
+        SetBoxText(FadeOutBox, FormatSeconds(_selClip.FadeOut));
         AfterClipEdit();
     }
 
@@ -343,12 +552,131 @@ public partial class MainWindow
         UpdateInspector();
     }
 
+    // ---- how the picture sits in the frame
+
     void Fit_Click(object sender, RoutedEventArgs e)
     {
         if (_sync || _selClip == null) return;
         PushUndo();
         _selClip.Fill = RbFill.IsChecked == true;
         AfterClipEdit();
+    }
+
+    void ScaleSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_sync || _selClip == null) return;
+        _selClip.Scale = Math.Round(e.NewValue) / 100.0;
+        SetBoxText(ScaleBox, FormatPercent(_selClip.Scale));
+        AfterClipEdit();
+    }
+
+    void ScaleBox_Commit(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        if (TryNumber(ScaleBox.Text, out var v))
+        {
+            PushUndo();
+            _selClip.Scale = Math.Max(10, Math.Min(400, Math.Round(v))) / 100.0;
+            AfterClipEdit();
+        }
+        UpdateInspector();
+    }
+
+    void PosXSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_sync || _selClip == null) return;
+        _selClip.X = Math.Round(e.NewValue) / 100.0;
+        SetBoxText(PosXBox, FormatPercent(_selClip.X));
+        AfterClipEdit();
+    }
+
+    void PosXBox_Commit(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        if (TryNumber(PosXBox.Text, out var v))
+        {
+            PushUndo();
+            _selClip.X = Math.Max(-200, Math.Min(200, Math.Round(v))) / 100.0;
+            AfterClipEdit();
+        }
+        UpdateInspector();
+    }
+
+    void PosYSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_sync || _selClip == null) return;
+        _selClip.Y = Math.Round(e.NewValue) / 100.0;
+        SetBoxText(PosYBox, FormatPercent(_selClip.Y));
+        AfterClipEdit();
+    }
+
+    void PosYBox_Commit(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        if (TryNumber(PosYBox.Text, out var v))
+        {
+            PushUndo();
+            _selClip.Y = Math.Max(-200, Math.Min(200, Math.Round(v))) / 100.0;
+            AfterClipEdit();
+        }
+        UpdateInspector();
+    }
+
+    void RotSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_sync || _selClip == null) return;
+        _selClip.Rotation = Math.Round(e.NewValue);
+        SetBoxText(RotBox, FormatDegrees(_selClip.Rotation));
+        AfterClipEdit();
+    }
+
+    void RotBox_Commit(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        if (TryNumber(RotBox.Text, out var v))
+        {
+            PushUndo();
+            _selClip.Rotation = Math.Max(-360, Math.Min(360, Math.Round(v)));
+            AfterClipEdit();
+        }
+        UpdateInspector();
+    }
+
+    void OpacitySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_sync || _selClip == null) return;
+        _selClip.Opacity = Math.Round(e.NewValue) / 100.0;
+        SetBoxText(OpacityBox, FormatPercent(_selClip.Opacity));
+        AfterClipEdit();
+    }
+
+    void OpacityBox_Commit(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        if (TryNumber(OpacityBox.Text, out var v))
+        {
+            PushUndo();
+            _selClip.Opacity = Math.Max(0, Math.Min(100, Math.Round(v))) / 100.0;
+            AfterClipEdit();
+        }
+        UpdateInspector();
+    }
+
+    void Flip_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sync || _selClip == null) return;
+        PushUndo();
+        _selClip.FlipH = FlipSwitch.IsChecked == true;
+        AfterClipEdit();
+    }
+
+    void ResetTransform_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selClip == null) return;
+        PushUndo();
+        _selClip.Scale = 1; _selClip.X = 0; _selClip.Y = 0; _selClip.Rotation = 0; _selClip.Opacity = 1; _selClip.FlipH = false;
+        AfterClipEdit();
+        UpdateInspector();
     }
 
     // ---- text values
@@ -366,7 +694,7 @@ public partial class MainWindow
     {
         if (_sync || _selText == null) return;
         _selText.Size = Math.Round(e.NewValue * 2) / 2;
-        _sync = true; TextSizeBox.Text = _selText.Size.ToString("0.#", Inv); _sync = false;
+        SetBoxText(TextSizeBox, _selText.Size.ToString("0.#", Inv));
         RebuildTextOverlays();
         MarkDirty();
     }
@@ -419,6 +747,7 @@ public partial class MainWindow
             _selText.Start = Math.Max(0, start);
         if (TryNumber(TextDurBox.Text, out var dur))
             _selText.Duration = Math.Max(0.3, dur);
+        _project.Layout();
         RebuildTextOverlays();
         Timeline.Refresh();
         MarkDirty();
@@ -454,9 +783,9 @@ public partial class MainWindow
 
     void ZoomFit_Click(object sender, RoutedEventArgs e)
     {
-        var available = Math.Max(100, TimelineScroll.ViewportWidth - 40);
+        var available = Math.Max(100, TimelineScroll.ViewportWidth - TimelineView.HeaderW - 40);
         var duration = Math.Max(1, _project.Duration);
-        ZoomSlider.Value = Math.Max(ZoomSlider.Minimum, Math.Min(ZoomSlider.Maximum, Math.Log(Math.Max(8, available / duration))));
+        ZoomSlider.Value = Math.Max(ZoomSlider.Minimum, Math.Min(ZoomSlider.Maximum, Math.Log(Math.Max(6, available / duration))));
         TimelineScroll.ScrollToHorizontalOffset(0);
     }
 
@@ -464,8 +793,10 @@ public partial class MainWindow
     {
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
             ZoomBy(e.Delta > 0 ? 1.15 : 1 / 1.15);
-        else
+        else if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             TimelineScroll.ScrollToHorizontalOffset(TimelineScroll.HorizontalOffset - e.Delta);
+        else
+            TimelineScroll.ScrollToVerticalOffset(TimelineScroll.VerticalOffset - e.Delta);
         e.Handled = true;
     }
 }

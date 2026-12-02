@@ -42,7 +42,7 @@ public partial class MainWindow
 
     void OpenExport()
     {
-        if (_project.Clips.Count == 0)
+        if (_project.ClipCount == 0)
         {
             Toast("Add a clip to the timeline first");
             return;
@@ -83,7 +83,7 @@ public partial class MainWindow
         var h = height == 0 ? 720 : height;
         var w = (int)Math.Round(h * _project.AspectRatio);
         if (w % 2 != 0) w++;
-        var n = _project.Clips.Count;
+        var n = _project.ClipCount;
         ExpSummary.Text = n + (n == 1 ? " clip" : " clips") + "  ·  " + Fmt.TimeTenths(_project.Duration) + "  ·  " + w + " × " + h
                           + (height == 0 ? "  ·  aims for under 25 MB" : "");
         var quality = ExpQFast.Parent as UIElement;

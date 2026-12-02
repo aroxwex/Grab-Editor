@@ -42,35 +42,29 @@
     <Grid>
         <Grid x:Name="Shell" Margin="12">
             <Grid.RowDefinitions>
-                <RowDefinition Height="52"/>
+                <RowDefinition Height="44"/>
                 <RowDefinition Height="*"/>
-                <RowDefinition Height="12"/>
-                <RowDefinition Height="262"/>
+                <RowDefinition Height="10"/>
+                <RowDefinition Height="300"/>
             </Grid.RowDefinitions>
 
             <!-- ============================== top bar ============================== -->
             <Grid Grid.Row="0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
-                    <Image Source="Assets/logo.png" Width="34" Height="34" RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="Grab Editor" FontSize="17" FontWeight="Bold" Margin="10,0,0,0" VerticalAlignment="Center"/>
-                </StackPanel>
-
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="22,0,0,0">
-                    <TextBlock x:Name="ProjectTitle" Text="Untitled" FontSize="13.5" Foreground="{StaticResource MutedBrush}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                    <TextBlock x:Name="ProjectTitle" Text="Untitled" FontSize="14" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="420"/>
                     <TextBlock x:Name="ToolWarn" Foreground="{StaticResource DangerBrush}" FontSize="12.5" VerticalAlignment="Center"
                                Margin="16,0,0,0" Visibility="Collapsed"/>
                 </StackPanel>
 
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="BtnImport" Style="{StaticResource PillButton}" Height="36" Padding="14,0" Click="Import_Click"
-                            ToolTip="Add videos to the project (Ctrl+I)">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BtnImport" Style="{StaticResource PillButton}" Height="34" Padding="14,0" Click="Import_Click"
+                            ToolTip="Add videos, pictures or sounds (Ctrl+I)">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="13" VerticalAlignment="Center"/>
                             <TextBlock Text="Import" Margin="8,0,0,0" VerticalAlignment="Center"/>
@@ -83,7 +77,7 @@
                     <Button x:Name="BtnUndo" Content="&#xE7A7;" Style="{StaticResource IconButton}" ToolTip="Undo (Ctrl+Z)" Click="Undo_Click"/>
                     <Button x:Name="BtnRedo" Content="&#xE7A6;" Style="{StaticResource IconButton}" ToolTip="Redo (Ctrl+Y)" Click="Redo_Click"/>
                     <Button x:Name="BtnHelp" Content="&#xE897;" Style="{StaticResource IconButton}" Margin="0,0,10,0" ToolTip="Shortcuts (F1)" Click="Help_Click"/>
-                    <Button x:Name="BtnExport" Content="Export" Style="{StaticResource PillPrimary}" Height="36" Padding="22,0" Click="Export_Click"
+                    <Button x:Name="BtnExport" Content="Export" Style="{StaticResource PillPrimary}" Height="34" Padding="22,0" Click="Export_Click"
                             ToolTip="Render the video (Ctrl+E)"/>
                 </StackPanel>
             </Grid>
@@ -91,11 +85,11 @@
             <!-- ============================== middle ============================== -->
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="290"/>
-                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="280"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="12"/>
-                    <ColumnDefinition Width="310"/>
+                    <ColumnDefinition Width="10"/>
+                    <ColumnDefinition Width="320"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- media library -->
@@ -132,13 +126,17 @@
 
                         <Border Grid.Row="0" Margin="10,10,10,0" Background="#070707" CornerRadius="12" ClipToBounds="True">
                             <Grid x:Name="AspectHost" SizeChanged="AspectHost_SizeChanged">
-                                <Border x:Name="PreviewFrame" Background="#000000" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        ClipToBounds="True" MouseLeftButtonUp="Preview_Click">
+                                <Border x:Name="PreviewFrame" Background="#000000" HorizontalAlignment="Center" VerticalAlignment="Center" ClipToBounds="True">
                                     <Grid>
-                                        <MediaElement x:Name="Player" LoadedBehavior="Manual" UnloadedBehavior="Manual"
-                                                      ScrubbingEnabled="True" Stretch="Uniform"
-                                                      MediaOpened="Player_MediaOpened" MediaFailed="Player_MediaFailed" MediaEnded="Player_MediaEnded"/>
+                                        <Grid x:Name="LayerHost" IsHitTestVisible="False"/>
                                         <Grid x:Name="TextLayer" IsHitTestVisible="False"/>
+                                        <Canvas x:Name="SelectionCanvas" Background="Transparent"
+                                                MouseLeftButtonDown="Canvas_Down" MouseMove="Canvas_Move" MouseLeftButtonUp="Canvas_Up">
+                                            <Border x:Name="SelBox" BorderBrush="White" BorderThickness="1.5" Visibility="Collapsed"
+                                                    IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5"/>
+                                            <Border x:Name="SelHandle" Width="14" Height="14" CornerRadius="7" Background="White" BorderBrush="#111111"
+                                                    BorderThickness="2" Visibility="Collapsed" IsHitTestVisible="False"/>
+                                        </Canvas>
                                         <TextBlock x:Name="PreviewNote" Foreground="{StaticResource MutedBrush}" FontSize="13"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                                                    TextWrapping="Wrap" Margin="20" IsHitTestVisible="False"/>
@@ -195,7 +193,7 @@
                                 <Button x:Name="BtnEnd" Content="&#xE893;" Style="{StaticResource IconButton}" ToolTip="Go to the end (End)" Click="GoEnd_Click"/>
                             </StackPanel>
                             <TextBlock x:Name="PreviewHint" Grid.Column="2" Style="{StaticResource Muted}" FontSize="11.5" HorizontalAlignment="Right"
-                                       VerticalAlignment="Center" Text="Preview is a fast low-quality copy. Exports are full quality."/>
+                                       VerticalAlignment="Center" Text="Click a layer to move it. Drag the corner dot to resize."/>
                         </Grid>
                     </Grid>
                 </Border>
@@ -209,19 +207,20 @@
                                 <TextBlock Text="PROJECT" Style="{StaticResource SectionLabel}"/>
                                 <TextBlock x:Name="ProjectInfo" Style="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap"/>
                                 <Border Height="1" Background="{StaticResource LineSoftBrush}" Margin="0,16"/>
-                                <TextBlock Text="Click a clip or a text on the timeline to change it here." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
+                                <TextBlock Text="Click a clip or a text on the timeline, or a layer in the preview, to change it here." Style="{StaticResource Muted}" TextWrapping="Wrap"/>
                                 <TextBlock Text="TIPS" Style="{StaticResource SectionLabel}" Margin="0,22,0,8"/>
                                 <TextBlock Style="{StaticResource Muted}" TextWrapping="Wrap" LineHeight="20"
-                                           Text="Press S to split at the playhead.&#x0A;Drag a clip's edges to trim it.&#x0A;Drag a clip sideways to reorder.&#x0A;Press [ or ] to trim to the playhead.&#x0A;Hold Alt while dragging to turn snapping off.&#x0A;Press F1 for all shortcuts."/>
+                                           Text="Drop a clip on a higher video track to put it over another one.&#x0A;Press S to split at the playhead.&#x0A;Drag a clip's edges to trim it.&#x0A;Drag a clip to move it, even to another track.&#x0A;Hold Alt while dragging to turn snapping off.&#x0A;Press F1 for all shortcuts."/>
                             </StackPanel>
 
                             <!-- a clip is selected -->
                             <StackPanel x:Name="ClipPanel" Visibility="Collapsed">
-                                <TextBlock Text="CLIP" Style="{StaticResource SectionLabel}"/>
+                                <TextBlock x:Name="ClipKindLabel" Text="CLIP" Style="{StaticResource SectionLabel}"/>
                                 <TextBlock x:Name="ClipTitle" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock x:Name="ClipInfo" Style="{StaticResource Muted}" Margin="0,2,0,0"/>
+                                <TextBlock x:Name="ClipInfo" Style="{StaticResource Muted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
 
-                                <TextBlock Text="SPEED" Style="{StaticResource SectionLabel}" Margin="0,20,0,6"/>
+                                <StackPanel x:Name="SpeedSection">
+                                <TextBlock Text="SPEED" Style="{StaticResource SectionLabel}" Margin="0,18,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Slider x:Name="SpeedSlider" Minimum="0.25" Maximum="4" Value="1" SmallChange="0.05" LargeChange="0.25" TickFrequency="0.05"
@@ -229,8 +228,9 @@
                                             PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="SpeedSlider_Changed"/>
                                     <TextBox x:Name="SpeedBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="SpeedBox_Commit" KeyDown="NumberBox_KeyDown"/>
                                 </Grid>
-
-                                <TextBlock Text="VOLUME" Style="{StaticResource SectionLabel}" Margin="0,18,0,6"/>
+                                </StackPanel>
+                                <StackPanel x:Name="VolumeSection">
+                                <TextBlock Text="VOLUME" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Slider x:Name="VolSlider" Minimum="0" Maximum="200" Value="100" SmallChange="1" LargeChange="10" TickFrequency="1"
@@ -238,8 +238,9 @@
                                             PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="VolSlider_Changed"/>
                                     <TextBox x:Name="VolBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="VolBox_Commit" KeyDown="NumberBox_KeyDown"/>
                                 </Grid>
-
-                                <TextBlock Text="FADE IN" Style="{StaticResource SectionLabel}" Margin="0,18,0,6"/>
+                                </StackPanel>
+                                <StackPanel x:Name="FadeSection">
+                                <TextBlock Text="FADE IN" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Slider x:Name="FadeInSlider" Minimum="0" Maximum="3" Value="0" SmallChange="0.1" LargeChange="0.5" TickFrequency="0.1"
@@ -247,8 +248,7 @@
                                             PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="FadeInSlider_Changed"/>
                                     <TextBox x:Name="FadeInBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="FadeInBox_Commit" KeyDown="NumberBox_KeyDown"/>
                                 </Grid>
-
-                                <TextBlock Text="FADE OUT" Style="{StaticResource SectionLabel}" Margin="0,18,0,6"/>
+                                <TextBlock Text="FADE OUT" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <Slider x:Name="FadeOutSlider" Minimum="0" Maximum="3" Value="0" SmallChange="0.1" LargeChange="0.5" TickFrequency="0.1"
@@ -256,18 +256,71 @@
                                             PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="FadeOutSlider_Changed"/>
                                     <TextBox x:Name="FadeOutBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="FadeOutBox_Commit" KeyDown="NumberBox_KeyDown"/>
                                 </Grid>
+                                </StackPanel>
 
-                                <TextBlock Text="IN THE FRAME" Style="{StaticResource SectionLabel}" Margin="0,18,0,8"/>
-                                <Border Style="{StaticResource SegHost}">
-                                    <UniformGrid Rows="1">
-                                        <RadioButton x:Name="RbFit" GroupName="fit" Content="Fit" IsChecked="True" Style="{StaticResource SegButton}" Click="Fit_Click"
-                                                     ToolTip="Show the whole picture, with bars if the shapes differ"/>
-                                        <RadioButton x:Name="RbFill" GroupName="fit" Content="Fill" Style="{StaticResource SegButton}" Click="Fit_Click"
-                                                     ToolTip="Fill the frame, cropping the edges"/>
-                                    </UniformGrid>
-                                </Border>
+                                <StackPanel x:Name="TransformSection">
+                                    <Border Height="1" Background="{StaticResource LineSoftBrush}" Margin="0,18,0,0"/>
+                                    <TextBlock Text="IN THE FRAME" Style="{StaticResource SectionLabel}" Margin="0,16,0,8"/>
+                                    <Border Style="{StaticResource SegHost}">
+                                        <UniformGrid Rows="1">
+                                            <RadioButton x:Name="RbFit" GroupName="fit" Content="Fit" IsChecked="True" Style="{StaticResource SegButton}" Click="Fit_Click"
+                                                         ToolTip="Show the whole picture, with bars if the shapes differ"/>
+                                            <RadioButton x:Name="RbFill" GroupName="fit" Content="Fill" Style="{StaticResource SegButton}" Click="Fit_Click"
+                                                         ToolTip="Fill the frame, cropping the edges"/>
+                                        </UniformGrid>
+                                    </Border>
+                                <TextBlock Text="SIZE" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Slider x:Name="ScaleSlider" Minimum="10" Maximum="400" Value="100" SmallChange="1" LargeChange="10" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Style="{StaticResource GrabSlider}" VerticalAlignment="Center"
+                                            PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="ScaleSlider_Changed"/>
+                                    <TextBox x:Name="ScaleBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="ScaleBox_Commit" KeyDown="NumberBox_KeyDown"/>
+                                </Grid>
+                                <TextBlock Text="POSITION LEFT / RIGHT" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Slider x:Name="PosXSlider" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Style="{StaticResource GrabSlider}" VerticalAlignment="Center"
+                                            PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="PosXSlider_Changed"/>
+                                    <TextBox x:Name="PosXBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="PosXBox_Commit" KeyDown="NumberBox_KeyDown"/>
+                                </Grid>
+                                <TextBlock Text="POSITION UP / DOWN" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Slider x:Name="PosYSlider" Minimum="-100" Maximum="100" Value="0" SmallChange="1" LargeChange="10" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Style="{StaticResource GrabSlider}" VerticalAlignment="Center"
+                                            PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="PosYSlider_Changed"/>
+                                    <TextBox x:Name="PosYBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="PosYBox_Commit" KeyDown="NumberBox_KeyDown"/>
+                                </Grid>
+                                <TextBlock Text="TURN" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Slider x:Name="RotSlider" Minimum="-180" Maximum="180" Value="0" SmallChange="1" LargeChange="15" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Style="{StaticResource GrabSlider}" VerticalAlignment="Center"
+                                            PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="RotSlider_Changed"/>
+                                    <TextBox x:Name="RotBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="RotBox_Commit" KeyDown="NumberBox_KeyDown"/>
+                                </Grid>
+                                <TextBlock Text="OPACITY" Style="{StaticResource SectionLabel}" Margin="0,16,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Slider x:Name="OpacitySlider" Minimum="0" Maximum="100" Value="100" SmallChange="1" LargeChange="10" TickFrequency="1"
+                                            IsSnapToTickEnabled="True" Style="{StaticResource GrabSlider}" VerticalAlignment="Center"
+                                            PreviewMouseLeftButtonDown="Gesture_Start" ValueChanged="OpacitySlider_Changed"/>
+                                    <TextBox x:Name="OpacityBox" Grid.Column="1" Width="70" Height="32" Margin="12,0,0,0" LostFocus="OpacityBox_Commit" KeyDown="NumberBox_KeyDown"/>
+                                </Grid>
+                                    <Grid Margin="0,18,0,0">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Flip left to right" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <CheckBox x:Name="FlipSwitch" Grid.Column="1" Style="{StaticResource Switch}" Click="Flip_Click"/>
+                                    </Grid>
+                                    <Button Content="Reset size, position and turn" Margin="0,16,0,0" Style="{StaticResource SmallButton}" Click="ResetTransform_Click"/>
+                                </StackPanel>
 
-                                <Grid Margin="0,22,0,0">
+                                <Border Height="1" Background="{StaticResource LineSoftBrush}" Margin="0,18,0,0"/>
+                                <Button x:Name="BtnDetach" Content="Detach the sound into its own clip" Margin="0,16,0,0" Click="Detach_Click"
+                                        ToolTip="Puts this clip's sound on a sound track, so you can move or cut it separately"/>
+                                <Grid Margin="0,10,0,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <Button Content="Duplicate" Click="DupClip_Click" ToolTip="Copy this clip right after itself (Ctrl+D)"/>
                                     <Button Grid.Column="2" Content="Delete" Click="Delete_Click" ToolTip="Remove this clip (Delete)"/>
@@ -347,20 +400,20 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <Grid Margin="12,10,14,4">
+                    <Grid Margin="12,10,14,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal">
-                            <Button x:Name="BtnSplit" Style="{StaticResource SmallButton}" Click="Split_Click" ToolTip="Cut the clip at the playhead (S)">
+                            <Button x:Name="BtnSplit" Style="{StaticResource SmallButton}" Click="Split_Click" ToolTip="Cut at the playhead (S)">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE8C6;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center"/>
                                     <TextBlock Text="Split" Margin="7,0,0,0"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="BtnDelete" Style="{StaticResource SmallButton}" Margin="6,0,0,0" Click="Delete_Click" ToolTip="Delete the selection (Delete)">
+                            <Button x:Name="BtnDelete" Style="{StaticResource SmallButton}" Margin="6,0,0,0" Click="Delete_Click" ToolTip="Delete the selection (Delete). Shift+Delete closes the gap.">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center"/>
                                     <TextBlock Text="Delete" Margin="7,0,0,0"/>
@@ -370,6 +423,12 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE8D2;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center"/>
                                     <TextBlock Text="Text" Margin="7,0,0,0"/>
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="BtnAddTrack" Style="{StaticResource SmallButton}" Margin="6,0,0,0" Click="AddTrack_Click" ToolTip="Add or remove tracks">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Track" Margin="7,0,0,0"/>
                                 </StackPanel>
                             </Button>
                             <TextBlock x:Name="TimelineInfo" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="16,0,0,0"/>
@@ -388,8 +447,8 @@
                         </StackPanel>
                     </Grid>
 
-                    <ScrollViewer x:Name="TimelineScroll" Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                                  Margin="8,0,8,8" PreviewMouseWheel="TimelineScroll_Wheel">
+                    <ScrollViewer x:Name="TimelineScroll" Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                  Margin="6,0,6,6" PreviewMouseWheel="TimelineScroll_Wheel">
                         <c:TimelineView x:Name="Timeline" HorizontalAlignment="Stretch" VerticalAlignment="Top"/>
                     </ScrollViewer>
                 </Grid>
@@ -420,9 +479,34 @@
             </Border>
         </Popup>
 
+        <!-- tracks menu -->
+        <Popup x:Name="TrackPopup" PlacementTarget="{Binding ElementName=BtnAddTrack}" Placement="Top" StaysOpen="False"
+               AllowsTransparency="True" VerticalOffset="-6">
+            <Border Style="{StaticResource Card}" Background="#1C1C1C" Padding="6" CornerRadius="12" Margin="14,14,14,0">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.5"/>
+                </Border.Effect>
+                <StackPanel MinWidth="230">
+                    <Button Style="{StaticResource GhostButton}" HorizontalContentAlignment="Left" Padding="12,9" Click="AddVideoTrack_Click">
+                        <TextBlock Text="Add a video track (a layer on top)" Foreground="{StaticResource TextBrush}"/>
+                    </Button>
+                    <Button Style="{StaticResource GhostButton}" HorizontalContentAlignment="Left" Padding="12,9" Click="AddAudioTrack_Click">
+                        <TextBlock Text="Add a sound track" Foreground="{StaticResource TextBrush}"/>
+                    </Button>
+                    <Button Style="{StaticResource GhostButton}" HorizontalContentAlignment="Left" Padding="12,9" Click="AddTextTrack_Click">
+                        <TextBlock Text="Add a text track" Foreground="{StaticResource TextBrush}"/>
+                    </Button>
+                    <Border Height="1" Background="{StaticResource LineSoftBrush}" Margin="0,4"/>
+                    <Button Style="{StaticResource GhostButton}" HorizontalContentAlignment="Left" Padding="12,9" Click="RemoveEmptyTracks_Click">
+                        <TextBlock Text="Remove the empty tracks" Foreground="{StaticResource TextBrush}"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Popup>
+
         <!-- small message at the bottom -->
         <Border x:Name="ToastBorder" Background="#F0242424" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10"
-                Padding="16,9" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,296" Visibility="Collapsed"
+                Padding="16,9" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,330" Visibility="Collapsed"
                 IsHitTestVisible="False">
             <TextBlock x:Name="ToastText" FontSize="13"/>
         </Border>
@@ -572,7 +656,7 @@
                     <Grid Margin="0,18,0,0">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="Space" Margin="0,0,0,7"/><TextBlock Text="S  or  B" Margin="0,0,0,7"/><TextBlock Text="Delete" Margin="0,0,0,7"/>
+                            <TextBlock Text="Space" Margin="0,0,0,7"/><TextBlock Text="S  or  B" Margin="0,0,0,7"/><TextBlock Text="Delete   /   Shift + Delete" Margin="0,0,0,7"/>
                             <TextBlock Text="Ctrl + D" Margin="0,0,0,7"/><TextBlock Text="T" Margin="0,0,0,7"/><TextBlock Text="[   and   ]" Margin="0,0,0,7"/>
                             <TextBlock Text="←  →" Margin="0,0,0,7"/><TextBlock Text="Shift + ←  →" Margin="0,0,0,7"/><TextBlock Text="Home  /  End" Margin="0,0,0,7"/>
                             <TextBlock Text="+   and   -" Margin="0,0,0,7"/><TextBlock Text="Ctrl + Z   /   Ctrl + Y" Margin="0,0,0,7"/>
@@ -582,7 +666,7 @@
                         <StackPanel Grid.Column="1">
                             <TextBlock Text="Play / pause" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
                             <TextBlock Text="Split the clip at the playhead" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
-                            <TextBlock Text="Delete the selected clip or text" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
+                            <TextBlock Text="Delete the selection (Shift also closes the gap)" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
                             <TextBlock Text="Duplicate the selected clip" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
                             <TextBlock Text="Add a text at the playhead" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>
                             <TextBlock Text="Trim the clip's start / end to the playhead" Style="{StaticResource Muted}" FontSize="13" Margin="0,0,0,7"/>

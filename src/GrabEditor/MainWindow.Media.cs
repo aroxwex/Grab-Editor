@@ -9,22 +9,22 @@ using Microsoft.Win32;
 
 namespace GrabEditor;
 
-// The media library: importing, thumbnails, preview copies and the tiles on the left.
+// The media library: importing, thumbnails, sound waves, preview copies and the tiles on the left.
 public partial class MainWindow
 {
     readonly Dictionary<string, BitmapImage> _thumbs = new Dictionary<string, BitmapImage>();
+    readonly Dictionary<string, BitmapImage> _waves = new Dictionary<string, BitmapImage>();
     readonly Dictionary<string, (Border Box, TextBlock Text)> _tileStatus = new Dictionary<string, (Border, TextBlock)>();
     readonly Dictionary<string, string> _statusText = new Dictionary<string, string>();
     readonly SemaphoreSlim _prepGate = new SemaphoreSlim(1, 1);
     bool _tileDown;
     Point _tileDragStart;
 
-    // ------------------------------------------------------------------ thumbnails and status
+    // ------------------------------------------------------------------ thumbnails, waves and status
 
-    ImageSource GetThumb(string id)
+    BitmapImage LoadCached(Dictionary<string, BitmapImage> cache, string id, string path)
     {
-        if (_thumbs.TryGetValue(id, out var cached)) return cached;
-        var path = MediaService.ThumbPath(id);
+        if (cache.TryGetValue(id, out var cached)) return cached;
         if (!File.Exists(path)) return null;
         try
         {
@@ -34,7 +34,7 @@ public partial class MainWindow
             bmp.UriSource = new Uri(path);
             bmp.EndInit();
             bmp.Freeze();
-            _thumbs[id] = bmp;
+            cache[id] = bmp;
             return bmp;
         }
         catch
@@ -42,6 +42,9 @@ public partial class MainWindow
             return null;
         }
     }
+
+    ImageSource GetThumb(string id) => LoadCached(_thumbs, id, MediaService.ThumbPath(id));
+    ImageSource GetWave(string id) => LoadCached(_waves, id, MediaService.WavePath(id));
 
     void SetStatus(string id, string text)
     {
@@ -62,7 +65,7 @@ public partial class MainWindow
         foreach (var m in _project.Media) MediaList.Children.Add(BuildTile(m));
         var n = _project.Media.Count;
         MediaEmpty.Visibility = n == 0 ? Visibility.Visible : Visibility.Collapsed;
-        MediaCountText.Text = n == 0 ? "" : n + (n == 1 ? " video" : " videos");
+        MediaCountText.Text = n == 0 ? "" : n + (n == 1 ? " file" : " files");
     }
 
     Button RoundButton(string glyph, string tip, Action action)
@@ -96,18 +99,36 @@ public partial class MainWindow
             Background = (Brush)FindResource("Panel2Brush"),
             Clip = new RectangleGeometry(new Rect(0, 0, 124, 70), 8, 8),
         };
-        thumbBox.Children.Add(new Image { Stretch = Stretch.UniformToFill, Source = GetThumb(m.Id) });
-
-        thumbBox.Children.Add(new Border
+        if (m.IsAudioFile)
         {
-            Background = new SolidColorBrush(Color.FromArgb(170, 0, 0, 0)),
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(5, 1, 5, 1),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 5, 5),
-            Child = new TextBlock { Text = Fmt.Time(m.Duration), FontSize = 11, Foreground = Brushes.White },
-        });
+            thumbBox.Children.Add(new TextBlock
+            {
+                Text = "\uE8D6",
+                FontFamily = (FontFamily)FindResource("IconFont"),
+                FontSize = 26,
+                Foreground = (Brush)FindResource("MutedBrush"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+        else
+        {
+            thumbBox.Children.Add(new Image { Stretch = Stretch.UniformToFill, Source = GetThumb(m.Id) });
+        }
+
+        if (!m.IsImage)
+        {
+            thumbBox.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(170, 0, 0, 0)),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(5, 1, 5, 1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 5, 5),
+                Child = new TextBlock { Text = Fmt.Time(m.Duration), FontSize = 11, Foreground = Brushes.White },
+            });
+        }
 
         var statusText = new TextBlock
         {
@@ -128,7 +149,7 @@ public partial class MainWindow
         thumbBox.Children.Add(statusBox);
         _tileStatus[m.Id] = (statusBox, statusText);
 
-        var add = RoundButton("\uE710", "Add to the timeline", () => AddMediaToTimeline(m.Id, _project.Clips.Count));
+        var add = RoundButton("\uE710", "Add to the timeline", () => AddMedia(m.Id, -1, -1));
         add.HorizontalAlignment = HorizontalAlignment.Left;
         add.VerticalAlignment = VerticalAlignment.Top;
         var remove = RoundButton("\uE711", "Remove from the project", () => RemoveMedia(m));
@@ -149,7 +170,7 @@ public partial class MainWindow
 
         var tile = new Border
         {
-            Width = 134,
+            Width = 124 + 12,
             Margin = new Thickness(0, 0, 6, 10),
             Padding = new Thickness(5),
             CornerRadius = new CornerRadius(10),
@@ -157,7 +178,7 @@ public partial class MainWindow
             BorderBrush = (Brush)FindResource("LineBrush"),
             BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,
-            ToolTip = m.Name + "\nDouble-click to add it to the timeline, or drag it there.",
+            ToolTip = m.Name + "\nDouble-click to add it to the timeline, or drag it onto a track.",
             Child = stack,
         };
         tile.MouseLeftButtonDown += (s, e) =>
@@ -167,7 +188,7 @@ public partial class MainWindow
             if (e.ClickCount == 2)
             {
                 _tileDown = false;
-                AddMediaToTimeline(m.Id, _project.Clips.Count);
+                AddMedia(m.Id, -1, -1);
                 e.Handled = true;
             }
         };
@@ -179,20 +200,59 @@ public partial class MainWindow
             var p = e.GetPosition(null);
             if (Math.Abs(p.X - _tileDragStart.X) < 6 && Math.Abs(p.Y - _tileDragStart.Y) < 6) return;
             _tileDown = false;
-            DragDrop.DoDragDrop(tile, new DataObject("grab-media", m.Id), DragDropEffects.Copy);
+            var data = new DataObject();
+            data.SetData("grab-media", m.Id);
+            data.SetData("grab-media-kind", m.Kind);
+            DragDrop.DoDragDrop(tile, data, DragDropEffects.Copy);
         };
 
-        if (missing) SetStatusLater(m.Id, "File missing");
-        else if (_statusText.TryGetValue(m.Id, out var status)) SetStatusLater(m.Id, status);
+        if (missing) SetStatus(m.Id, "File missing");
+        else if (_statusText.TryGetValue(m.Id, out var status)) SetStatus(m.Id, status);
         return tile;
     }
 
-    // the tile is added to the panel after this method returns, so apply the text straight away
-    void SetStatusLater(string id, string text) => SetStatus(id, text);
-
     // ------------------------------------------------------------------ adding to the timeline
 
-    void AddMediaToTimeline(string id, int index)
+    static ClipItem NewClip(MediaItem m)
+    {
+        return new ClipItem { MediaId = m.Id, In = 0, Out = m.Duration };
+    }
+
+    /// <summary>
+    /// Puts a clip on the timeline. With a track and a time (a drop) it goes exactly there.
+    /// Otherwise: videos are added to the end of the main track, pictures go on the top layer and sounds on a sound track, at the playhead.
+    /// </summary>
+    void PlaceMedia(ClipItem clip, MediaItem m, int row, double time)
+    {
+        var kind = m.IsAudioFile ? "audio" : "video";
+        if (row >= 0 && row < _project.Tracks.Count && _project.Tracks[row].Kind == kind && !_project.Tracks[row].Locked)
+        {
+            var tr = _project.Tracks[row];
+            clip.Start = _project.FreeStart(tr, clip, time >= 0 ? time : _time, clip.Length);
+            tr.Clips.Add(clip);
+            return;
+        }
+
+        if (m.IsAudioFile || m.IsImage)
+        {
+            PlaceClip(clip, kind, _time);
+            return;
+        }
+
+        var main = _project.MainVideoRow();
+        if (main >= 0 && !_project.Tracks[main].Locked)
+        {
+            var tr = _project.Tracks[main];
+            clip.Start = _project.FreeStart(tr, clip, _project.EndOfTrack(tr), clip.Length);
+            tr.Clips.Add(clip);
+        }
+        else
+        {
+            PlaceClip(clip, kind, _project.Duration);
+        }
+    }
+
+    void AddMedia(string id, int row, double time)
     {
         var m = _project.Media.FirstOrDefault(x => x.Id == id);
         if (m == null) return;
@@ -202,18 +262,22 @@ public partial class MainWindow
             return;
         }
         PushUndo();
-        var clip = new ClipItem { MediaId = m.Id, In = 0, Out = m.Duration };
-        _project.Clips.Insert(Math.Max(0, Math.Min(index, _project.Clips.Count)), clip);
+        var clip = NewClip(m);
+        PlaceMedia(clip, m, row, time);
         AfterStructureEdit();
         Timeline.Select(clip, null);
         Pause();
         SetTime(clip.Start, true);
         ScrollToTime();
+        if (m.IsAudioFile) Toast("Added to a sound track");
+        else if (m.IsImage) Toast("Added as a layer on top");
     }
+
+    void OnMediaDropped(string id, int row, double time) => AddMedia(id, row, time);
 
     void RemoveMedia(MediaItem m)
     {
-        var uses = _project.Clips.Count(c => c.MediaId == m.Id);
+        var uses = _project.AllClips.Count(c => c.MediaId == m.Id);
         if (uses > 0)
         {
             var r = MessageBox.Show(this, "\"" + m.Name + "\" is used in " + uses + (uses == 1 ? " clip" : " clips") +
@@ -221,7 +285,7 @@ public partial class MainWindow
             if (r != MessageBoxResult.Yes) return;
         }
         PushUndo();
-        _project.Clips.RemoveAll(c => c.MediaId == m.Id);
+        foreach (var tr in _project.Tracks) tr.Clips.RemoveAll(c => c.MediaId == m.Id);
         _project.Media.Remove(m);
         Timeline.Select(null, null);
         AfterStructureEdit();
@@ -239,9 +303,10 @@ public partial class MainWindow
         ImportPopup.IsOpen = false;
         var dlg = new OpenFileDialog
         {
-            Title = "Choose videos",
+            Title = "Choose videos, pictures or sounds",
             Multiselect = true,
-            Filter = "Videos|*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg;*.3gp;*.ts;*.mts;*.m2ts|All files|*.*",
+            Filter = "Media|*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg;*.3gp;*.ts;*.mts;*.m2ts;" +
+                     "*.mp3;*.wav;*.m4a;*.aac;*.flac;*.ogg;*.opus;*.wma;*.png;*.jpg;*.jpeg;*.bmp;*.gif|All files|*.*",
         };
         if (dlg.ShowDialog(this) == true) await ImportFilesAsync(dlg.FileNames, false);
     }
@@ -302,53 +367,81 @@ public partial class MainWindow
 
         if (items.Count == 0)
         {
-            if (unreadable > 0) Toast("Those files couldn't be read as video");
+            if (unreadable > 0) Toast("Those files couldn't be read");
             return;
         }
 
         MarkDirty();
-        var put = addToTimeline || _project.Clips.Count == 0;
+        var put = addToTimeline || !_project.HasContent;
         if (put)
         {
             PushUndo();
-            foreach (var m in items) _project.Clips.Add(new ClipItem { MediaId = m.Id, In = 0, Out = m.Duration });
+            ClipItem first = null;
+            foreach (var m in items)
+            {
+                var clip = NewClip(m);
+                PlaceMedia(clip, m, -1, -1);
+                if (first == null) first = clip;
+            }
             AfterStructureEdit();
             Pause();
-            SetTime(0, true);
+            SetTime(first != null ? first.Start : 0, true);
             ScrollToTime();
-            Timeline.Select(_project.Clips[_project.Clips.Count - items.Count], null);
+            Timeline.Select(first, null);
         }
         else
         {
             BuildMediaTiles();
         }
 
-        if (unreadable > 0) Toast(unreadable + " file(s) couldn't be read as video");
-        else Toast(items.Count == 1 ? "Imported " + items[0].Name : "Imported " + items.Count + " videos");
+        if (unreadable > 0) Toast(unreadable + " file(s) couldn't be read");
+        else Toast(items.Count == 1 ? "Imported " + items[0].Name : "Imported " + items.Count + " files");
     }
 
-    // ------------------------------------------------------------------ thumbnails and preview copies
+    // ------------------------------------------------------------------ thumbnails, waves and preview copies
+
+    async Task EnsureWaveAsync(MediaItem m)
+    {
+        if (!m.HasAudio) return;
+        if (File.Exists(MediaService.WavePath(m.Id))) { Timeline.Refresh(); return; }
+        await _prepGate.WaitAsync();
+        try
+        {
+            if (await MediaService.MakeWaveAsync(m))
+            {
+                _waves.Remove(m.Id);
+                Timeline.Refresh();
+            }
+        }
+        finally
+        {
+            _prepGate.Release();
+        }
+    }
 
     async Task PrepareMediaAsync(MediaItem m)
     {
         if (!File.Exists(m.Path)) { SetStatus(m.Id, "File missing"); return; }
-        var needsWork = !File.Exists(MediaService.ThumbPath(m.Id)) || (m.NeedsProxy && !File.Exists(MediaService.ProxyPath(m.Id)));
-        if (needsWork) SetStatus(m.Id, "Preparing…");
+        var needThumb = !m.IsAudioFile && !File.Exists(MediaService.ThumbPath(m.Id));
+        var needWave = m.IsAudioFile && !File.Exists(MediaService.WavePath(m.Id));
+        var needProxy = m.NeedsProxy && !File.Exists(MediaService.ProxyPath(m));
+        if (needThumb || needWave || needProxy) SetStatus(m.Id, "Preparing…");
 
         await _prepGate.WaitAsync();
         try
         {
-            if (!File.Exists(MediaService.ThumbPath(m.Id)))
+            if (needThumb && await MediaService.MakeThumbAsync(m))
             {
-                if (await MediaService.MakeThumbAsync(m))
-                {
-                    _thumbs.Remove(m.Id);
-                    BuildMediaTiles();
-                    Timeline.Refresh();
-                }
+                _thumbs.Remove(m.Id);
+                BuildMediaTiles();
+                Timeline.Refresh();
             }
-
-            if (m.NeedsProxy && !File.Exists(MediaService.ProxyPath(m.Id)))
+            if (needWave && await MediaService.MakeWaveAsync(m))
+            {
+                _waves.Remove(m.Id);
+                Timeline.Refresh();
+            }
+            if (needProxy)
             {
                 SetStatus(m.Id, "Preview 0%");
                 var error = await MediaService.MakeProxyAsync(m, CancellationToken.None,
@@ -358,9 +451,7 @@ public partial class MainWindow
 
             SetStatus(m.Id, "");
             MediaService.TouchCache(m.Id);
-
-            // the clip on screen may have been waiting for this copy
-            if (_curClip != null && _curClip.MediaId == m.Id && _curSource == "") SeekPlayer(_time);
+            SyncLayers(_time, true);          // a clip on screen may have been waiting for this copy
         }
         finally
         {

@@ -9,7 +9,7 @@
     <AssemblyName>GrabEditor</AssemblyName>
     <RootNamespace>GrabEditor</RootNamespace>
     <Product>Grab Editor</Product>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Authors>aroxwex</Authors>
     <Company>aroxwex</Company>
     <Description>Grab Editor - a simple, fast video editor.</Description>

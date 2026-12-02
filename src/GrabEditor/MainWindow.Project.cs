@@ -35,7 +35,7 @@ public partial class MainWindow
     /// <summary>Asks to save unsaved work. Returns false if the user chose to cancel.</summary>
     bool ConfirmDiscard()
     {
-        if (!_dirty || (_project.Clips.Count == 0 && _project.Texts.Count == 0)) return true;
+        if (!_dirty || !_project.HasContent) return true;
         var r = MessageBox.Show(this, "Save the changes to \"" + _project.Name + "\" first?", "Grab Editor",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
         if (r == MessageBoxResult.Cancel) return false;
@@ -126,8 +126,7 @@ public partial class MainWindow
         Timeline.Project = _project;
         _selClip = null;
         _selText = null;
-        _curClip = null;
-        _curSource = "";
+        ReleaseAllLayers();
         _time = 0;
         Timeline.Time = 0;
         _project.Layout();
@@ -138,14 +137,14 @@ public partial class MainWindow
             MediaService.TouchCache(m.Id);
             _ = PrepareMediaAsync(m);
         }
-        SeekPlayer(0);
+        SyncLayers(0, true);
         UpdateTitle();
     }
 
     void NewProject()
     {
         if (!ConfirmDiscard()) return;
-        LoadProject(new Project(), "");
+        LoadProject(Project.CreateEmpty(), "");
         Toast("New project");
     }
 
